@@ -45,7 +45,7 @@ export default function Navbar({ activeView, onNavigate }) {
                 onClick={() => onNavigate('learn')}
               >
                 <BookOpen size={15} />
-                <span>{t('บทเรียน (4 บท)', 'Lessons (4)')}</span>
+                <span>{t('บทเรียน (5 บท)', 'Lessons (5)')}</span>
               </button>
               <button
                 type="button"
