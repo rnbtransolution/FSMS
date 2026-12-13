@@ -1094,6 +1094,17 @@ function handleRegister_(reqCtx) {
     paymentRef: payment.payment_ref,
   });
 
+  var welcomeEmailSent = sendRegistrationEmail_(
+    {
+      id: userId,
+      email: email,
+      fullNameTh: fullNameTh,
+      fullNameEn: fullNameEn,
+      organization: organization,
+    },
+    payment.payment_ref
+  );
+
   return okResult_(
     {
       user: {
@@ -1108,9 +1119,160 @@ function handleRegister_(reqCtx) {
       },
       csrfToken: session.csrfToken,
       sessionToken: session.rawToken,
+      welcomeEmailSent: welcomeEmailSent,
     },
     201
   );
+}
+
+/* =====================================================================
+ * Registration Email Notification (MailApp — Non-Blocking)
+ * ===================================================================== */
+
+function escapeHtml_(value) {
+  return String(value === undefined || value === null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildRegistrationEmail_(userInfo, paymentRef, cfg) {
+  var nameTh = escapeHtml_(userInfo.fullNameTh || '');
+  var nameEn = escapeHtml_(userInfo.fullNameEn || '');
+  var org = escapeHtml_(userInfo.organization || '-');
+  var email = escapeHtml_(userInfo.email || '');
+  var refCode = escapeHtml_(paymentRef || '');
+  var promptPayDisplay = escapeHtml_(formatPromptPayDisplay_(cfg.promptPayId || '0614107730'));
+  var portalUrl = escapeHtml_(cfg.publicBaseUrl || 'https://www.rnb-transolution.online');
+  var lineOaId = escapeHtml_(cfg.lineOaId || '@rnbtransolution');
+  var courseFee = Number(cfg.courseFeeThb || 500).toLocaleString('en-US');
+  var passingScore = Number(cfg.passingScorePercent || 85);
+
+  var subject =
+    '[R&B Transolution] ยินดีต้อนรับสู่หลักสูตรผู้สัมผัสอาหารออนไลน์ | Welcome to Food Handler Program';
+
+  var textBody = [
+    'R&B Transolution — Food Handler Training & Certification Platform',
+    '',
+    'เรียน คุณ ' + (userInfo.fullNameTh || '') + ' (' + (userInfo.fullNameEn || '') + ')',
+    'บัญชีผู้เรียนของคุณได้รับการลงทะเบียนเรียบร้อยแล้ว',
+    '',
+    'สรุปข้อมูลบัญชี (Account Summary):',
+    '- อีเมลเข้าสู่ระบบ: ' + (userInfo.email || ''),
+    '- สถานประกอบการ: ' + (userInfo.organization || '-'),
+    '- รหัสอ้างอิงการชำระเงิน (Payment Ref): ' + (paymentRef || ''),
+    '',
+    'ขั้นตอนการรับใบประกาศนียบัตร (4 Steps):',
+    '1. เรียนครบ 5 บทเรียน (สุขอนามัย การปนเปื้อน อุณหภูมิ การฆ่าเชื้อ อายุอาหาร)',
+    '2. ทำแบบทดสอบปลายภาคให้ได้คะแนนอย่างน้อย ' + passingScore + '%',
+    '3. ชำระค่าลงทะเบียน ' + courseFee + ' บาท ผ่าน PromptPay ' + formatPromptPayDisplay_(cfg.promptPayId || '0614107730') + ' และอัปโหลดสลิปในหน้าชำระเงิน หรือส่งสลิปทาง LINE OA ' + (cfg.lineOaId || '@rnbtransolution'),
+    '4. เมื่อแอดมินยืนยันสลิปแล้ว สามารถดาวน์โหลดไฟล์ PDF ใบประกาศนียบัตรพร้อม QR Code ตรวจสอบได้ทันที',
+    '',
+    'เข้าสู่ระบบเรียนได้ที่: ' + (cfg.publicBaseUrl || 'https://www.rnb-transolution.online') + '/',
+    'ติดต่อทีมงาน: LINE OA ' + (cfg.lineOaId || '@rnbtransolution') + ' | Tel: 089-104-1992 | services@rnb-transolution.com',
+  ].join('\n');
+
+  var htmlBody =
+    '<!doctype html><html><body style="margin:0;padding:0;background:#F6FAFA;font-family:Arial,Helvetica,sans-serif;color:#0D252A;">' +
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#F6FAFA;padding:24px 12px;">' +
+    '<tr><td align="center">' +
+    '<table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#FFFFFF;border:1px solid #D6E4E7;border-radius:6px;overflow:hidden;">' +
+    '<tr><td style="background:#01687B;padding:22px 26px;border-bottom:4px solid #C85A32;">' +
+    '<div style="font-size:11px;font-weight:700;letter-spacing:0.14em;color:#A6CBD2;margin-bottom:4px;">R&amp;B TRANSOLUTION</div>' +
+    '<div style="font-size:20px;font-weight:700;color:#FFFFFF;line-height:1.3;">หลักสูตรผู้สัมผัสอาหารออนไลน์</div>' +
+    '<div style="font-size:13px;color:#EDF5F7;margin-top:2px;">Online Food Handler Training &amp; Certification Platform</div>' +
+    '</td></tr>' +
+    '<tr><td style="padding:24px 26px;">' +
+    '<p style="margin:0 0 12px;font-size:15px;line-height:1.6;">เรียน คุณ <strong>' + nameTh + '</strong> (' + nameEn + '),</p>' +
+    '<p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#2A4348;">' +
+    'บัญชีผู้เรียนของคุณบนระบบฝึกอบรมผู้สัมผัสอาหาร <strong>R&amp;B Transolution</strong> ได้รับการสร้างเรียบร้อยแล้ว คุณสามารถเข้าสู่ระบบเพื่อเริ่มเรียนได้ทันที' +
+    '<br><span style="color:#5F7A80;font-size:13px;">Your learner account has been created and is ready for study.</span>' +
+    '</p>' +
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#F6FAFA;border:1px solid #D6E4E7;border-left:4px solid #01687B;margin-bottom:20px;">' +
+    '<tr><td style="padding:14px 16px;">' +
+    '<div style="font-size:11px;font-weight:700;letter-spacing:0.08em;color:#01687B;margin-bottom:8px;">ACCOUNT &amp; PAYMENT REFERENCE</div>' +
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="4" style="font-size:13px;color:#0D252A;">' +
+    '<tr><td width="42%" style="color:#5F7A80;">อีเมลเข้าสู่ระบบ (Login):</td><td style="font-weight:700;">' + email + '</td></tr>' +
+    '<tr><td style="color:#5F7A80;">สถานประกอบการ:</td><td>' + org + '</td></tr>' +
+    '<tr><td style="color:#5F7A80;">รหัสอ้างอิงชำระเงิน:</td><td><span style="font-family:monospace;font-size:14px;font-weight:700;color:#C85A32;">' + refCode + '</span></td></tr>' +
+    '</table>' +
+    '</td></tr></table>' +
+    '<div style="font-size:13px;font-weight:700;color:#014855;margin-bottom:8px;">ขั้นตอนการรับใบประกาศนียบัตร (4 Steps to Certification)</div>' +
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="6" style="font-size:13px;line-height:1.5;color:#2A4348;margin-bottom:20px;">' +
+    '<tr><td width="24" valign="top" style="font-weight:700;color:#01687B;">1.</td><td>ศึกษาบทเรียนออนไลน์ครบทั้ง 5 บทเรียน และผ่านแบบฝึกหัดท้ายบท</td></tr>' +
+    '<tr><td valign="top" style="font-weight:700;color:#01687B;">2.</td><td>สอบวัดผลปลายภาคให้ผ่านเกณฑ์มาตรฐาน <strong>' + passingScore + '%</strong> ขึ้นไป</td></tr>' +
+    '<tr><td valign="top" style="font-weight:700;color:#01687B;">3.</td><td>ชำระค่าลงทะเบียน <strong>' + courseFee + ' บาท</strong> ผ่าน PromptPay <strong style="font-family:monospace;">' + promptPayDisplay + '</strong> พร้อมอัปโหลดสลิปในหน้าชำระเงิน หรือส่งสลิปพร้อมรหัส <strong style="font-family:monospace;">' + refCode + '</strong> ที่ LINE OA <strong>' + lineOaId + '</strong></td></tr>' +
+    '<tr><td valign="top" style="font-weight:700;color:#01687B;">4.</td><td>หลังแอดมินยืนยันสลิปแล้ว สามารถดาวน์โหลดไฟล์ PDF ใบประกาศนียบัตรพร้อม QR Code ตรวจสอบได้ทันที</td></tr>' +
+    '</table>' +
+    '<table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 auto 12px;"><tr><td style="background:#01687B;border-radius:4px;">' +
+    '<a href="' + portalUrl + '/" style="display:inline-block;padding:12px 26px;color:#FFFFFF;text-decoration:none;font-size:14px;font-weight:700;">เข้าสู่ระบบเพื่อเริ่มเรียน / Open Training Portal</a>' +
+    '</td></tr></table>' +
+    '</td></tr>' +
+    '<tr><td style="background:#EDF5F7;padding:14px 26px;border-top:1px solid #D6E4E7;font-size:12px;color:#5F7A80;line-height:1.5;">' +
+    '<strong>R&amp;B Transolution</strong> &bull; LINE OA: ' + lineOaId + ' &bull; Tel: 089-104-1992 &bull; services@rnb-transolution.com<br>' +
+    '<span style="font-size:11px;">อีเมลนี้ส่งโดยระบบอัตโนมัติ กรุณาเก็บรหัสอ้างอิง <span style="font-family:monospace;">' + refCode + '</span> ไว้สำหรับแจ้งชำระเงิน</span>' +
+    '</td></tr>' +
+    '</table></td></tr></table></body></html>';
+
+  return { subject: subject, textBody: textBody, htmlBody: htmlBody };
+}
+
+function sendRegistrationEmail_(userInfo, paymentRef) {
+  try {
+    var cfg = getCfg_();
+    var adminEmail = (
+      PropertiesService.getScriptProperties().getProperty('ADMIN_EMAIL') || 'services@rnb-transolution.com'
+    )
+      .trim()
+      .toLowerCase();
+    var mail = buildRegistrationEmail_(userInfo, paymentRef, cfg);
+    MailApp.sendEmail({
+      to: userInfo.email,
+      replyTo: adminEmail,
+      name: 'R&B Transolution — Food Handler Program',
+      subject: mail.subject,
+      body: mail.textBody,
+      htmlBody: mail.htmlBody,
+    });
+    writeAuditLog_('REGISTRATION_EMAIL_SENT', userInfo.id || '', 'user', userInfo.id || '', {
+      email: userInfo.email,
+      paymentRef: paymentRef,
+    });
+    return true;
+  } catch (err) {
+    writeAuditLog_('REGISTRATION_EMAIL_FAILED', (userInfo && userInfo.id) || '', 'user', (userInfo && userInfo.id) || '', {
+      email: (userInfo && userInfo.email) || '',
+      error: String((err && err.message) || err || 'Unknown mail error').slice(0, 300),
+    });
+    return false;
+  }
+}
+
+/**
+ * Manual test helper: authorizes MailApp scope on first run and sends a sample
+ * registration welcome email to ADMIN_EMAIL.
+ */
+function testRegistrationEmail() {
+  ensureSheets_(getSpreadsheet_());
+  var targetEmail = (
+    PropertiesService.getScriptProperties().getProperty('ADMIN_EMAIL') || 'services@rnb-transolution.com'
+  )
+    .trim()
+    .toLowerCase();
+  var sent = sendRegistrationEmail_(
+    {
+      id: 'test-preview',
+      email: targetEmail,
+      fullNameTh: 'อิทธิรัตน์ แนวหล่า',
+      fullNameEn: 'Itthirat Naewla',
+      organization: 'R&B Transolution',
+    },
+    'FH-2612-TEST01'
+  );
+  console.log({ ok: sent, sentTo: targetEmail });
+  return { ok: sent, sentTo: targetEmail };
 }
 
 function handleLogin_(reqCtx) {
