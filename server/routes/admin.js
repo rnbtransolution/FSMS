@@ -4,7 +4,14 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import { getDb } from '../db/database.js';
 import { requireAdmin, requireCsrf } from '../middleware/security.js';
-import { resolveSafeUploadPath, sha256Hex, writeAuditLog } from '../services/security.js';
+import {
+  hashPassword,
+  resolveSafeUploadPath,
+  sha256Hex,
+  signCertificatePayload,
+  writeAuditLog,
+} from '../services/security.js';
+import { CURRICULUM_MODULES } from '../data/curriculum.js';
 import {
   buildRnbStatusFlex,
   evaluateSlipOcr,
@@ -490,6 +497,282 @@ router.get('/audit-logs', (req, res) => {
     )
     .all(limit);
   return res.json({ data: rows });
+});
+
+const adminUpdateUserSchema = z.object({
+  fullNameTh: z.string().trim().min(2, 'Thai full name is required').max(120),
+  fullNameEn: z
+    .string()
+    .trim()
+    .min(2, 'English full name is required')
+    .max(120)
+    .regex(/^[A-Za-z.\-'\s]+$/, 'English full name must use Latin letters'),
+  email: z.string().trim().email('Invalid email address').max(160).transform((v) => v.toLowerCase()),
+  phone: z
+    .string()
+    .trim()
+    .min(9, 'Phone number must be 9–20 characters')
+    .max(20)
+    .regex(/^[0-9+\-\s()]+$/, 'Invalid phone format'),
+  organization: z.string().trim().min(1, 'Workplace or restaurant name is required').max(140),
+  businessType: z.enum(['restaurant', 'cafe', 'hotel', 'catering', 'bakery', 'other']).default('restaurant'),
+  unlockAccount: z.boolean().optional().default(false),
+  newPassword: z.string().max(128).optional().default(''),
+});
+
+function isStrongPassword(pw) {
+  return (
+    typeof pw === 'string' &&
+    pw.length >= 10 &&
+    pw.length <= 128 &&
+    /[A-Z]/.test(pw) &&
+    /[a-z]/.test(pw) &&
+    /[0-9]/.test(pw) &&
+    /[^A-Za-z0-9]/.test(pw)
+  );
+}
+
+router.get('/users', (req, res) => {
+  const db = getDb();
+  const page = Math.max(1, Number(req.query.page || 1));
+  const pageSize = Math.min(50, Math.max(1, Number(req.query.pageSize || 30)));
+  const offset = (page - 1) * pageSize;
+  const search = String(req.query.search || '').trim();
+
+  const whereClauses = ["u.role = 'learner'"];
+  const params = [];
+  if (search) {
+    whereClauses.push(
+      '(u.full_name_th LIKE ? OR u.full_name_en LIKE ? OR u.email LIKE ? OR u.organization LIKE ? OR u.phone LIKE ? OR p.payment_ref LIKE ?)'
+    );
+    const like = `%${search}%`;
+    params.push(like, like, like, like, like, like);
+  }
+  const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
+
+  const totalItems = db
+    .prepare(`SELECT COUNT(*) AS c FROM users u LEFT JOIN payments p ON p.user_id = u.id ${whereSql}`)
+    .get(...params).c;
+
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.email, u.role, u.full_name_th, u.full_name_en, u.phone,
+              u.organization, u.business_type, u.failed_login_attempts, u.locked_until,
+              u.last_login_at, u.created_at, u.updated_at,
+              p.payment_ref, p.status AS payment_status,
+              c.cert_code, c.status AS cert_status,
+              (SELECT COUNT(*) FROM module_progress mp
+               WHERE mp.user_id = u.id AND mp.knowledge_check_passed = 1 AND mp.time_spent_seconds >= ?) AS completed_modules,
+              (SELECT MAX(score_percent) FROM exam_attempts ea
+               WHERE ea.user_id = u.id AND ea.status = 'SUBMITTED') AS best_score,
+              (SELECT COUNT(*) FROM exam_attempts ea
+               WHERE ea.user_id = u.id AND ea.passed = 1) AS passed_count
+       FROM users u
+       LEFT JOIN payments p ON p.user_id = u.id
+       LEFT JOIN certificates c ON c.user_id = u.id
+       ${whereSql}
+       ORDER BY u.created_at DESC
+       LIMIT ? OFFSET ?`
+    )
+    .all(config.moduleMinStudySeconds, ...params, pageSize, offset);
+
+  const nowMs = Date.now();
+  return res.json({
+    data: rows.map((r) => {
+      const isLocked = Boolean(r.locked_until && new Date(r.locked_until).getTime() > nowMs);
+      return {
+        id: r.id,
+        email: r.email,
+        role: r.role,
+        fullNameTh: r.full_name_th,
+        fullNameEn: r.full_name_en,
+        phone: r.phone || '',
+        organization: r.organization || '',
+        businessType: r.business_type || 'restaurant',
+        failedLoginAttempts: Number(r.failed_login_attempts || 0),
+        lockedUntil: r.locked_until || null,
+        isLocked,
+        lastLoginAt: r.last_login_at || null,
+        createdAt: r.created_at,
+        paymentRef: r.payment_ref || null,
+        paymentStatus: r.payment_status || 'UNPAID',
+        completedModules: Number(r.completed_modules || 0),
+        totalModules: CURRICULUM_MODULES.length,
+        bestScore: r.best_score ?? null,
+        examPassed: (r.passed_count || 0) > 0,
+        certCode: r.cert_code || null,
+        certStatus: r.cert_status || null,
+      };
+    }),
+    pagination: {
+      page,
+      pageSize,
+      totalItems,
+      totalPages: Math.max(1, Math.ceil(totalItems / pageSize)),
+    },
+  });
+});
+
+router.patch('/users/:userId', requireCsrf, (req, res) => {
+  const parsed = adminUpdateUserSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(422).json({
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Please review the highlighted learner profile fields.',
+        details: parsed.error.flatten().fieldErrors,
+      },
+    });
+  }
+
+  const data = parsed.data;
+  const trimmedNewPassword = String(data.newPassword || '').trim();
+  if (trimmedNewPassword && !isStrongPassword(trimmedNewPassword)) {
+    return res.status(422).json({
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'New password must be 10+ chars with uppercase, lowercase, number, and symbol.',
+      },
+    });
+  }
+
+  const db = getDb();
+  const targetUser = db
+    .prepare('SELECT * FROM users WHERE id = ?')
+    .get(req.params.userId);
+
+  if (!targetUser) {
+    return res.status(404).json({
+      error: { code: 'USER_NOT_FOUND', message: 'Learner account not found.' },
+    });
+  }
+
+  if (targetUser.role === 'admin') {
+    return res.status(403).json({
+      error: { code: 'FORBIDDEN', message: 'Administrator accounts cannot be modified from this endpoint.' },
+    });
+  }
+
+  if (data.email !== String(targetUser.email || '').toLowerCase()) {
+    const emailDup = db
+      .prepare('SELECT id FROM users WHERE email = ? AND id != ?')
+      .get(data.email, targetUser.id);
+    if (emailDup) {
+      return res.status(409).json({
+        error: { code: 'EMAIL_EXISTS', message: 'Another account already uses this email address.' },
+      });
+    }
+  }
+
+  const changedFields = [];
+  if (data.fullNameTh !== targetUser.full_name_th) changedFields.push('fullNameTh');
+  if (data.fullNameEn !== targetUser.full_name_en) changedFields.push('fullNameEn');
+  if (data.email !== String(targetUser.email || '').toLowerCase()) changedFields.push('email');
+  if (data.phone !== (targetUser.phone || '')) changedFields.push('phone');
+  if (data.organization !== (targetUser.organization || '')) changedFields.push('organization');
+  if (data.businessType !== (targetUser.business_type || 'restaurant')) changedFields.push('businessType');
+
+  const nowIso = new Date().toISOString();
+  let passwordReset = false;
+
+  if (trimmedNewPassword) {
+    const { hash, salt } = hashPassword(trimmedNewPassword);
+    db.prepare(
+      `UPDATE users
+       SET email = ?, full_name_th = ?, full_name_en = ?, phone = ?, organization = ?, business_type = ?,
+           password_hash = ?, password_salt = ?, failed_login_attempts = 0, locked_until = NULL, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      data.email,
+      data.fullNameTh,
+      data.fullNameEn,
+      data.phone,
+      data.organization,
+      data.businessType,
+      hash,
+      salt,
+      nowIso,
+      targetUser.id
+    );
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetUser.id);
+    passwordReset = true;
+    changedFields.push('passwordReset');
+  } else {
+    db.prepare(
+      `UPDATE users
+       SET email = ?, full_name_th = ?, full_name_en = ?, phone = ?, organization = ?, business_type = ?,
+           failed_login_attempts = CASE WHEN ? = 1 THEN 0 ELSE failed_login_attempts END,
+           locked_until = CASE WHEN ? = 1 THEN NULL ELSE locked_until END,
+           updated_at = ?
+       WHERE id = ?`
+    ).run(
+      data.email,
+      data.fullNameTh,
+      data.fullNameEn,
+      data.phone,
+      data.organization,
+      data.businessType,
+      data.unlockAccount ? 1 : 0,
+      data.unlockAccount ? 1 : 0,
+      nowIso,
+      targetUser.id
+    );
+    if (data.unlockAccount) changedFields.push('unlockAccount');
+  }
+
+  let certificateResigned = false;
+  const activeCert = db
+    .prepare("SELECT * FROM certificates WHERE user_id = ? AND status = 'ACTIVE'")
+    .get(targetUser.id);
+
+  if (
+    activeCert &&
+    (activeCert.recipient_name_th !== data.fullNameTh ||
+      activeCert.recipient_name_en !== data.fullNameEn ||
+      (activeCert.organization || '') !== data.organization)
+  ) {
+    const newHmac = signCertificatePayload({
+      certCode: activeCert.cert_code,
+      userId: targetUser.id,
+      recipientNameEn: data.fullNameEn,
+      scorePercent: activeCert.score_percent,
+      issuedAt: activeCert.issued_at,
+    });
+    db.prepare(
+      `UPDATE certificates
+       SET recipient_name_th = ?, recipient_name_en = ?, organization = ?, hmac_signature = ?
+       WHERE id = ?`
+    ).run(data.fullNameTh, data.fullNameEn, data.organization, newHmac, activeCert.id);
+    certificateResigned = true;
+  }
+
+  writeAuditLog({
+    eventType: 'ADMIN_LEARNER_UPDATED',
+    actorUserId: req.user.id,
+    targetType: 'user',
+    targetId: targetUser.id,
+    req,
+    metadata: {
+      changedFields,
+      certificateResigned,
+      passwordReset,
+    },
+  });
+
+  return res.json({
+    ok: true,
+    user: {
+      id: targetUser.id,
+      email: data.email,
+      role: targetUser.role,
+      fullNameTh: data.fullNameTh,
+      fullNameEn: data.fullNameEn,
+      phone: data.phone,
+      organization: data.organization,
+      businessType: data.businessType,
+    },
+    certificateResigned,
+  });
 });
 
 export default router;

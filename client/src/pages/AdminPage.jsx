@@ -3,10 +3,12 @@ import {
   AlertTriangle,
   CheckCircle2,
   Eye,
+  Pencil,
   RefreshCw,
   ScanLine,
   Search,
   ShieldAlert,
+  Users,
   XCircle,
 } from 'lucide-react';
 import { apiFetch, isGasMode } from '../lib/api.js';
@@ -17,18 +19,25 @@ export default function AdminPage() {
   const [tab, setTab] = useState('payments');
   const [metrics, setMetrics] = useState(null);
   const [payments, setPayments] = useState([]);
+  const [learners, setLearners] = useState([]);
   const [certs, setCerts] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
   const [statusFilter, setStatusFilter] = useState('');
   const [search, setSearch] = useState('');
+  const [learnerSearch, setLearnerSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [actionError, setActionError] = useState('');
+  const [actionNotice, setActionNotice] = useState('');
   const [slipModal, setSlipModal] = useState(null);
   const [slipLoading, setSlipLoading] = useState(false);
   const [rescanBusy, setRescanBusy] = useState(false);
   const [rescanNote, setRescanNote] = useState('');
   const [rejectTarget, setRejectTarget] = useState(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [editTarget, setEditTarget] = useState(null);
+  const [editForm, setEditForm] = useState(null);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState('');
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -38,14 +47,19 @@ export default function AdminPage() {
       if (statusFilter) qs.set('status', statusFilter);
       if (search.trim()) qs.set('search', search.trim());
 
-      const [ov, payRes, certRes, logRes] = await Promise.all([
+      const uqs = new URLSearchParams();
+      if (learnerSearch.trim()) uqs.set('search', learnerSearch.trim());
+
+      const [ov, payRes, userRes, certRes, logRes] = await Promise.all([
         apiFetch('/api/admin/overview'),
         apiFetch(`/api/admin/payments?${qs.toString()}`),
+        apiFetch(`/api/admin/users?${uqs.toString()}`),
         apiFetch('/api/admin/certificates'),
         apiFetch('/api/admin/audit-logs?limit=40'),
       ]);
       setMetrics(ov.metrics);
       setPayments(payRes.data || []);
+      setLearners(userRes.data || []);
       setCerts(certRes.data || []);
       setAuditLogs(logRes.data || []);
     } catch (err) {
@@ -53,7 +67,7 @@ export default function AdminPage() {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, search]);
+  }, [statusFilter, search, learnerSearch]);
 
   useEffect(() => {
     loadAll();
@@ -171,6 +185,88 @@ export default function AdminPage() {
     }
   };
 
+  const openEditLearner = (learnerRecord) => {
+    setEditError('');
+    setActionNotice('');
+    setEditTarget(learnerRecord);
+    setEditForm({
+      fullNameTh: learnerRecord.fullNameTh || '',
+      fullNameEn: learnerRecord.fullNameEn || '',
+      email: learnerRecord.email || '',
+      phone: learnerRecord.phone || '',
+      organization: learnerRecord.organization || '',
+      businessType: learnerRecord.businessType || 'restaurant',
+      unlockAccount: false,
+      newPassword: '',
+    });
+  };
+
+  const openEditFromPayment = (paymentRow) => {
+    const matched = learners.find((u) => u.id === paymentRow.userId);
+    if (matched) {
+      openEditLearner(matched);
+      return;
+    }
+    openEditLearner({
+      id: paymentRow.userId,
+      fullNameTh: paymentRow.learner.fullNameTh,
+      fullNameEn: paymentRow.learner.fullNameEn,
+      email: paymentRow.learner.email,
+      phone: paymentRow.learner.phone || '',
+      organization: paymentRow.learner.organization || '',
+      businessType: 'restaurant',
+      certCode: paymentRow.learner.certCode || null,
+      certStatus: paymentRow.learner.certCode ? 'ACTIVE' : null,
+      isLocked: false,
+      failedLoginAttempts: 0,
+    });
+  };
+
+  const handleEditLearnerSubmit = async (e) => {
+    e.preventDefault();
+    if (!editTarget || !editForm) return;
+    setEditError('');
+    setEditSaving(true);
+    try {
+      const payload = {
+        fullNameTh: editForm.fullNameTh.trim(),
+        fullNameEn: editForm.fullNameEn.trim(),
+        email: editForm.email.trim(),
+        phone: editForm.phone.trim(),
+        organization: editForm.organization.trim(),
+        businessType: editForm.businessType,
+        unlockAccount: Boolean(editForm.unlockAccount),
+      };
+      if (editForm.newPassword.trim()) {
+        payload.newPassword = editForm.newPassword.trim();
+      }
+
+      const res = await apiFetch(`/api/admin/users/${editTarget.id}`, {
+        method: 'PATCH',
+        body: payload,
+      });
+
+      setEditTarget(null);
+      setEditForm(null);
+      setActionNotice(
+        res.certificateResigned
+          ? t(
+              `บันทึกข้อมูลผู้เรียน "${res.user.fullNameTh}" และอัปเดตลายเซ็นดิจิทัลบนใบประกาศฯ เรียบร้อยแล้ว`,
+              `Updated "${res.user.fullNameEn}" and automatically re-signed their active certificate.`
+            )
+          : t(
+              `บันทึกข้อมูลผู้เรียน "${res.user.fullNameTh}" เรียบร้อยแล้ว`,
+              `Learner profile for "${res.user.fullNameEn}" updated successfully.`
+            )
+      );
+      await loadAll();
+    } catch (err) {
+      setEditError(err.message);
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
   return (
     <div>
       <div className="page-header">
@@ -195,6 +291,12 @@ export default function AdminPage() {
         <div className="alert alert-danger" role="alert">
           <AlertTriangle size={17} />
           <span>{actionError}</span>
+        </div>
+      )}
+      {actionNotice && (
+        <div className="alert alert-success" role="status">
+          <CheckCircle2 size={17} />
+          <span>{actionNotice}</span>
         </div>
       )}
 
@@ -226,6 +328,14 @@ export default function AdminPage() {
           onClick={() => setTab('payments')}
         >
           {t('คิวตรวจสลิปโอนเงิน', 'Payment Verification Queue')}
+        </button>
+        <button
+          type="button"
+          className={`btn btn-sm ${tab === 'learners' ? 'btn-primary' : 'btn-secondary'}`}
+          onClick={() => setTab('learners')}
+        >
+          <Users size={14} />
+          <span>{t('ผู้เรียนทั้งหมด', 'Learners')}</span>
         </button>
         <button
           type="button"
@@ -391,7 +501,123 @@ export default function AdminPage() {
                               </button>
                             </>
                           )}
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => openEditFromPayment(p)}
+                          >
+                            <Pencil size={13} />
+                            <span>{t('แก้ไข', 'Edit')}</span>
+                          </button>
                         </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {tab === 'learners' && (
+        <section className="card">
+          <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
+            <div style={{ position: 'relative', flex: 1, minWidth: 240 }}>
+              <Search size={15} style={{ position: 'absolute', left: 10, top: 12, color: 'var(--soft)' }} />
+              <input
+                type="search"
+                aria-label={t('ค้นหาผู้เรียน', 'Search learners')}
+                placeholder={t('ค้นหาด้วยชื่อไทย ชื่ออังกฤษ อีเมล เบอร์โทร ร้าน หรือรหัส FH-...', 'Search by name, email, phone, workplace, or FH- ref')}
+                value={learnerSearch}
+                onChange={(e) => setLearnerSearch(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '0.55rem 0.75rem 0.55rem 2rem',
+                  border: '1px solid var(--mist)',
+                  borderRadius: 'var(--radius-sm)',
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{t('ผู้เรียน / อีเมล', 'Learner / Email')}</th>
+                  <th>{t('ร้าน / เบอร์โทร', 'Workplace / Phone')}</th>
+                  <th>{t('ความคืบหน้า & สอบ', 'Progress & Exam')}</th>
+                  <th>{t('การชำระเงิน & ใบประกาศฯ', 'Payment & Cert')}</th>
+                  <th>{t('จัดการ', 'Actions')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {learners.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--soft)', padding: '2rem' }}>
+                      {t('ไม่พบข้อมูลผู้เรียน', 'No matching learners found.')}
+                    </td>
+                  </tr>
+                ) : (
+                  learners.map((u) => (
+                    <tr key={u.id}>
+                      <td>
+                        <strong>{u.fullNameTh}</strong>
+                        <div style={{ fontSize: '0.8rem', color: 'var(--soft)' }}>{u.fullNameEn}</div>
+                        <div className="mono" style={{ fontSize: '0.76rem', color: 'var(--soft)' }}>{u.email}</div>
+                        {u.isLocked && (
+                          <span className="badge badge-danger" style={{ marginTop: 4 }}>
+                            {t('บัญชีถูกล็อกชั่วคราว', 'LOCKED')}
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        <div>{u.organization}</div>
+                        <div className="mono" style={{ fontSize: '0.78rem', color: 'var(--soft)' }}>{u.phone || '-'}</div>
+                      </td>
+                      <td>
+                        <div style={{ fontSize: '0.82rem' }}>
+                          {u.completedModules}/{u.totalModules} {t('บท', 'Modules')}
+                        </div>
+                        {u.examPassed ? (
+                          <span className="badge badge-success">{u.bestScore}% Pass</span>
+                        ) : (
+                          <span className="badge badge-teal">
+                            {u.bestScore !== null ? `${u.bestScore}%` : t('ยังไม่สอบ', 'No attempt')}
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="mono" style={{ fontSize: '0.76rem' }}>{u.paymentRef || '-'}</div>
+                        <span
+                          className={`badge ${
+                            u.paymentStatus === 'VERIFIED'
+                              ? 'badge-success'
+                              : u.paymentStatus === 'PENDING_VERIFICATION'
+                                ? 'badge-warn'
+                                : u.paymentStatus === 'REJECTED'
+                                  ? 'badge-danger'
+                                  : 'badge-teal'
+                          }`}
+                        >
+                          {u.paymentStatus}
+                        </span>
+                        {u.certCode && (
+                          <div className="mono" style={{ fontSize: '0.74rem', color: 'var(--teal)', marginTop: 4 }}>
+                            {u.certCode}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => openEditLearner(u)}
+                        >
+                          <Pencil size={14} />
+                          <span>{t('แก้ไขข้อมูล', 'Edit Info')}</span>
+                        </button>
                       </td>
                     </tr>
                   ))
@@ -557,6 +783,175 @@ export default function AdminPage() {
                 style={{ width: '100%', maxHeight: '62vh', objectFit: 'contain', border: '1px solid var(--line)' }}
               />
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Edit Learner Modal */}
+      {editTarget && editForm && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Edit Learner Info">
+          <div className="modal-panel">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+              <h2 style={{ fontSize: '1.1rem', color: 'var(--teal-dark)' }}>
+                {t('แก้ไขข้อมูลผู้เรียน', 'Edit Learner Profile')}
+              </h2>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setEditTarget(null);
+                  setEditForm(null);
+                }}
+              >
+                {t('ปิด', 'Close')}
+              </button>
+            </div>
+
+            {editTarget.certStatus === 'ACTIVE' && (
+              <div className="alert alert-warn" style={{ marginBottom: '0.85rem', fontSize: '0.82rem' }}>
+                <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+                <span>
+                  {t(
+                    `ผู้เรียนมีใบประกาศฯ (${editTarget.certCode}) อยู่แล้ว หากแก้ไขชื่อ-นามสกุลหรือสถานประกอบการ ระบบจะอัปเดตและลงลายเซ็นดิจิทัลบนใบประกาศฯ ให้อัตโนมัติ`,
+                    `This learner has an active certificate (${editTarget.certCode}). Changing their name or organization will automatically update and re-sign their certificate.`
+                  )}
+                </span>
+              </div>
+            )}
+
+            {editError && (
+              <div className="alert alert-danger" role="alert" style={{ marginBottom: '0.85rem' }}>
+                <AlertTriangle size={16} />
+                <span>{editError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleEditLearnerSubmit} className="form-grid">
+              <div className="form-grid form-grid-2">
+                <div className="field">
+                  <label htmlFor="edit-name-th">{t('ชื่อ-นามสกุล (ภาษาไทย)', 'Full Name (Thai)')}</label>
+                  <input
+                    id="edit-name-th"
+                    type="text"
+                    required
+                    minLength={2}
+                    value={editForm.fullNameTh}
+                    onChange={(e) => setEditForm({ ...editForm, fullNameTh: e.target.value })}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="edit-name-en">{t('ชื่อ-นามสกุล (ภาษาอังกฤษ)', 'Full Name (English)')}</label>
+                  <input
+                    id="edit-name-en"
+                    type="text"
+                    required
+                    minLength={2}
+                    pattern="[A-Za-z.\-'\s]+"
+                    value={editForm.fullNameEn}
+                    onChange={(e) => setEditForm({ ...editForm, fullNameEn: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              <div className="form-grid form-grid-2">
+                <div className="field">
+                  <label htmlFor="edit-email">{t('อีเมลเข้าสู่ระบบ', 'Login Email')}</label>
+                  <input
+                    id="edit-email"
+                    type="email"
+                    required
+                    value={editForm.email}
+                    onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="edit-phone">{t('เบอร์โทรศัพท์', 'Phone Number')}</label>
+                  <input
+                    id="edit-phone"
+                    type="tel"
+                    required
+                    minLength={9}
+                    value={editForm.phone}
+                    onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              <div className="form-grid form-grid-2">
+                <div className="field">
+                  <label htmlFor="edit-org">{t('ชื่อร้าน / สถานประกอบการ', 'Workplace / Organization')}</label>
+                  <input
+                    id="edit-org"
+                    type="text"
+                    required
+                    value={editForm.organization}
+                    onChange={(e) => setEditForm({ ...editForm, organization: e.target.value })}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="edit-biz">{t('ประเภทธุรกิจ', 'Business Type')}</label>
+                  <select
+                    id="edit-biz"
+                    value={editForm.businessType}
+                    onChange={(e) => setEditForm({ ...editForm, businessType: e.target.value })}
+                  >
+                    <option value="restaurant">{t('ร้านอาหาร', 'Restaurant')}</option>
+                    <option value="cafe">{t('คาเฟ่ / เครื่องดื่ม', 'Cafe / Beverage')}</option>
+                    <option value="hotel">{t('โรงแรม / รีสอร์ต', 'Hotel / Resort')}</option>
+                    <option value="catering">{t('จัดเลี้ยง / ครัวกลาง', 'Catering / Central Kitchen')}</option>
+                    <option value="bakery">{t('เบเกอรี่', 'Bakery')}</option>
+                    <option value="other">{t('อื่นๆ', 'Other')}</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="edit-new-password">
+                  {t('ตั้งรหัสผ่านชั่วคราวใหม่ (เว้นว่างไว้หากไม่ต้องการเปลี่ยน)', 'Reset Temporary Password (leave blank to keep current)')}
+                </label>
+                <input
+                  id="edit-new-password"
+                  type="text"
+                  autoComplete="off"
+                  value={editForm.newPassword}
+                  onChange={(e) => setEditForm({ ...editForm, newPassword: e.target.value })}
+                  placeholder={t('อย่างน้อย 10 ตัวอักษร (ตัวพิมพ์ใหญ่ เล็ก ตัวเลข สัญลักษณ์)', '10+ chars with upper, lower, digit, symbol')}
+                />
+              </div>
+
+              {(editTarget.isLocked || editTarget.failedLoginAttempts > 0) && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.86rem', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={editForm.unlockAccount}
+                    onChange={(e) => setEditForm({ ...editForm, unlockAccount: e.target.checked })}
+                  />
+                  <span>
+                    {t(
+                      'ปลดล็อกบัญชีและรีเซ็ตจำนวนครั้งที่เข้าสู่ระบบผิดพลาด',
+                      'Unlock account and clear failed login attempts'
+                    )}
+                  </span>
+                </label>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.25rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    setEditTarget(null);
+                    setEditForm(null);
+                  }}
+                >
+                  {t('ยกเลิก', 'Cancel')}
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={editSaving}>
+                  <CheckCircle2 size={15} />
+                  <span>{editSaving ? t('กำลังบันทึก...', 'Saving...') : t('บันทึกการเปลี่ยนแปลง', 'Save Changes')}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

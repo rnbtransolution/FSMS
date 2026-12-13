@@ -1012,6 +1012,12 @@ function dispatchRoute_(reqCtx) {
   }
 
   if (cleanRoute === '/api/admin/audit-logs' && method === 'GET') return handleAdminAuditLogs_(reqCtx);
+  if (cleanRoute === '/api/admin/users' && method === 'GET') return handleAdminUsers_(reqCtx);
+
+  var updateUserMatch = cleanRoute.match(/^\/api\/admin\/users\/([^/]+)$/);
+  if (updateUserMatch && method === 'PATCH') {
+    return handleAdminUpdateUser_(reqCtx, decodeURIComponent(updateUserMatch[1]));
+  }
 
   return errorResult_(404, 'NOT_FOUND', 'API endpoint not found.');
 }
@@ -3044,4 +3050,256 @@ function handleAdminAuditLogs_(reqCtx) {
   });
 
   return okResult_({ data: out });
+}
+
+function handleAdminUsers_(reqCtx) {
+  var check = requireAdmin_(reqCtx);
+  if (check.err) return check.err;
+
+  var cfg = getCfg_();
+  var q = reqCtx.query || {};
+  var page = Math.max(1, Number(q.page || 1));
+  var pageSize = Math.min(50, Math.max(1, Number(q.pageSize || 30)));
+  var search = String(q.search || '').trim().toLowerCase();
+
+  var payments = readTable_('Payments');
+  var payByUser = {};
+  for (var pi = 0; pi < payments.length; pi += 1) payByUser[payments[pi].user_id] = payments[pi];
+
+  var certs = readTable_('Certificates');
+  var certByUser = {};
+  for (var ci = 0; ci < certs.length; ci += 1) certByUser[certs[ci].user_id] = certs[ci];
+
+  var progressRows = readTable_('ModuleProgress');
+  var attempts = readTable_('ExamAttempts');
+
+  var users = readTable_('Users').filter(function (u) {
+    if (u.role !== 'learner') return false;
+    if (!search) return true;
+    var p = payByUser[u.id] || {};
+    var hay = [u.full_name_th, u.full_name_en, u.email, u.organization, u.phone, p.payment_ref]
+      .join(' ')
+      .toLowerCase();
+    return hay.indexOf(search) !== -1;
+  });
+
+  users.sort(function (a, b) {
+    return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+  });
+
+  var totalItems = users.length;
+  var nowMs = Date.now();
+  var slice = users.slice((page - 1) * pageSize, page * pageSize).map(function (u) {
+    var p = payByUser[u.id] || null;
+    var c = certByUser[u.id] || null;
+    var completedModules = progressRows.filter(function (mp) {
+      return (
+        mp.user_id === u.id &&
+        Number(mp.knowledge_check_passed) === 1 &&
+        Number(mp.time_spent_seconds || 0) >= cfg.moduleMinStudySeconds
+      );
+    }).length;
+    var userAttempts = attempts.filter(function (a) {
+      return a.user_id === u.id && a.status === 'SUBMITTED';
+    });
+    var bestScore = userAttempts.length
+      ? userAttempts.reduce(function (mx, a) {
+          return Math.max(mx, Number(a.score_percent || 0));
+        }, 0)
+      : null;
+    var passedCount = userAttempts.filter(function (a) {
+      return Number(a.passed) === 1;
+    }).length;
+    var isLocked = Boolean(u.locked_until && new Date(u.locked_until).getTime() > nowMs);
+
+    return {
+      id: u.id,
+      email: u.email,
+      role: u.role,
+      fullNameTh: u.full_name_th || '',
+      fullNameEn: u.full_name_en || '',
+      phone: u.phone || '',
+      organization: u.organization || '',
+      businessType: u.business_type || 'restaurant',
+      failedLoginAttempts: Number(u.failed_login_attempts || 0),
+      lockedUntil: u.locked_until || null,
+      isLocked: isLocked,
+      lastLoginAt: u.last_login_at || null,
+      createdAt: u.created_at || null,
+      paymentRef: (p && p.payment_ref) || null,
+      paymentStatus: (p && p.status) || 'UNPAID',
+      completedModules: completedModules,
+      totalModules: CURRICULUM_MODULES.length,
+      bestScore: bestScore,
+      examPassed: passedCount > 0,
+      certCode: (c && c.cert_code) || null,
+      certStatus: (c && c.status) || null,
+    };
+  });
+
+  return okResult_({
+    data: slice,
+    pagination: {
+      page: page,
+      pageSize: pageSize,
+      totalItems: totalItems,
+      totalPages: Math.max(1, Math.ceil(totalItems / pageSize)),
+    },
+  });
+}
+
+function handleAdminUpdateUser_(reqCtx, userId) {
+  var check = requireAdmin_(reqCtx);
+  if (check.err) return check.err;
+  var csrfErr = requireCsrf_(reqCtx, check.auth);
+  if (csrfErr) return csrfErr;
+
+  var b = reqCtx.body || {};
+  var email = String(b.email || '').trim().toLowerCase();
+  var fullNameTh = String(b.fullNameTh || '').trim();
+  var fullNameEn = String(b.fullNameEn || '').trim();
+  var phone = String(b.phone || '').trim();
+  var organization = String(b.organization || '').trim();
+  var businessType = String(b.businessType || 'restaurant').trim();
+  var unlockAccount = b.unlockAccount === true;
+  var newPassword = String(b.newPassword || '').trim();
+
+  var allowedBiz = ['restaurant', 'cafe', 'hotel', 'catering', 'bakery', 'other'];
+  if (allowedBiz.indexOf(businessType) === -1) businessType = 'restaurant';
+
+  var details = {};
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 160) {
+    details.email = ['Invalid email address'];
+  }
+  if (fullNameTh.length < 2 || fullNameTh.length > 120) {
+    details.fullNameTh = ['Thai full name is required'];
+  }
+  if (fullNameEn.length < 2 || fullNameEn.length > 120 || !/^[A-Za-z.\-'\s]+$/.test(fullNameEn)) {
+    details.fullNameEn = ['English full name must use Latin letters'];
+  }
+  if (phone.length < 9 || phone.length > 20 || !/^[0-9+\-\s()]+$/.test(phone)) {
+    details.phone = ['Valid phone number is required'];
+  }
+  if (organization.length < 1 || organization.length > 140) {
+    details.organization = ['Workplace or restaurant name is required'];
+  }
+  if (newPassword && !validatePasswordPolicy_(newPassword)) {
+    details.newPassword = ['New password must be 10+ chars with uppercase, lowercase, number, and symbol'];
+  }
+
+  if (Object.keys(details).length > 0) {
+    return errorResult_(422, 'VALIDATION_ERROR', 'Please review the highlighted learner profile fields.', details);
+  }
+
+  var users = readTable_('Users');
+  var targetUser = findOne_(users, function (u) {
+    return u.id === userId;
+  });
+  if (!targetUser) {
+    return errorResult_(404, 'USER_NOT_FOUND', 'Learner account not found.');
+  }
+  if (targetUser.role === 'admin') {
+    return errorResult_(403, 'FORBIDDEN', 'Administrator accounts cannot be modified from this endpoint.');
+  }
+
+  if (email !== String(targetUser.email || '').toLowerCase()) {
+    var emailDup = findOne_(users, function (u) {
+      return String(u.email || '').toLowerCase() === email && u.id !== targetUser.id;
+    });
+    if (emailDup) {
+      return errorResult_(409, 'EMAIL_EXISTS', 'Another account already uses this email address.');
+    }
+  }
+
+  var changedFields = [];
+  if (fullNameTh !== targetUser.full_name_th) changedFields.push('fullNameTh');
+  if (fullNameEn !== targetUser.full_name_en) changedFields.push('fullNameEn');
+  if (email !== String(targetUser.email || '').toLowerCase()) changedFields.push('email');
+  if (phone !== String(targetUser.phone || '')) changedFields.push('phone');
+  if (organization !== String(targetUser.organization || '')) changedFields.push('organization');
+  if (businessType !== String(targetUser.business_type || 'restaurant')) changedFields.push('businessType');
+
+  var nowIso = new Date().toISOString();
+  var patch = {
+    email: email,
+    full_name_th: fullNameTh,
+    full_name_en: fullNameEn,
+    phone: phone,
+    organization: organization,
+    business_type: businessType,
+    updated_at: nowIso,
+  };
+
+  var passwordReset = false;
+  if (newPassword) {
+    var pw = hashPassword_(newPassword);
+    patch.password_hash = pw.hash;
+    patch.password_salt = pw.salt;
+    patch.failed_login_attempts = 0;
+    patch.locked_until = '';
+    passwordReset = true;
+    changedFields.push('passwordReset');
+  } else if (unlockAccount) {
+    patch.failed_login_attempts = 0;
+    patch.locked_until = '';
+    changedFields.push('unlockAccount');
+  }
+
+  updateRowByIndex_('Users', targetUser._rowIndex, patch);
+  if (passwordReset) {
+    deleteRowsMatching_('Sessions', function (s) {
+      return s.user_id === targetUser.id;
+    });
+  }
+
+  var certificateResigned = false;
+  var activeCert = findOne_(readTable_('Certificates'), function (c) {
+    return c.user_id === targetUser.id && c.status === 'ACTIVE';
+  });
+  if (
+    activeCert &&
+    (activeCert.recipient_name_th !== fullNameTh ||
+      activeCert.recipient_name_en !== fullNameEn ||
+      String(activeCert.organization || '') !== organization)
+  ) {
+    var cfg = getCfg_();
+    var newHmac = signCertificatePayload_(
+      {
+        certCode: activeCert.cert_code,
+        userId: targetUser.id,
+        recipientNameEn: fullNameEn,
+        scorePercent: Number(activeCert.score_percent),
+        issuedAt: activeCert.issued_at,
+      },
+      cfg.certHmacSecret
+    );
+    updateRowByIndex_('Certificates', activeCert._rowIndex, {
+      recipient_name_th: fullNameTh,
+      recipient_name_en: fullNameEn,
+      organization: organization,
+      hmac_signature: newHmac,
+    });
+    certificateResigned = true;
+  }
+
+  writeAuditLog_('ADMIN_LEARNER_UPDATED', check.auth.user.id, 'user', targetUser.id, {
+    changedFields: changedFields,
+    certificateResigned: certificateResigned,
+    passwordReset: passwordReset,
+  });
+
+  return okResult_({
+    ok: true,
+    user: {
+      id: targetUser.id,
+      email: email,
+      role: targetUser.role,
+      fullNameTh: fullNameTh,
+      fullNameEn: fullNameEn,
+      phone: phone,
+      organization: organization,
+      businessType: businessType,
+    },
+    certificateResigned: certificateResigned,
+  });
 }
