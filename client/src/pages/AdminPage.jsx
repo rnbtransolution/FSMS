@@ -1,0 +1,487 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Eye,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  XCircle,
+} from 'lucide-react';
+import { apiFetch, isGasMode } from '../lib/api.js';
+import { useLang } from '../context/LangContext.jsx';
+
+export default function AdminPage() {
+  const { lang, t } = useLang();
+  const [tab, setTab] = useState('payments');
+  const [metrics, setMetrics] = useState(null);
+  const [payments, setPayments] = useState([]);
+  const [certs, setCerts] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [statusFilter, setStatusFilter] = useState('');
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [actionError, setActionError] = useState('');
+  const [slipModal, setSlipModal] = useState(null);
+  const [slipLoading, setSlipLoading] = useState(false);
+  const [rejectTarget, setRejectTarget] = useState(null);
+  const [rejectReason, setRejectReason] = useState('');
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setActionError('');
+    try {
+      const qs = new URLSearchParams();
+      if (statusFilter) qs.set('status', statusFilter);
+      if (search.trim()) qs.set('search', search.trim());
+
+      const [ov, payRes, certRes, logRes] = await Promise.all([
+        apiFetch('/api/admin/overview'),
+        apiFetch(`/api/admin/payments?${qs.toString()}`),
+        apiFetch('/api/admin/certificates'),
+        apiFetch('/api/admin/audit-logs?limit=40'),
+      ]);
+      setMetrics(ov.metrics);
+      setPayments(payRes.data || []);
+      setCerts(certRes.data || []);
+      setAuditLogs(logRes.data || []);
+    } catch (err) {
+      setActionError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [statusFilter, search]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const handleApprove = async (payment) => {
+    setActionError('');
+    try {
+      await apiFetch(`/api/admin/payments/${payment.id}/verify`, {
+        method: 'POST',
+        headers: {
+          'Idempotency-Key': `verify:v1:${payment.id}:${payment.submittedAt || 'manual'}`,
+        },
+        body: {
+          transferAmount: payment.transferAmount || payment.amountThb,
+        },
+      });
+      await loadAll();
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
+  const handleRejectSubmit = async (e) => {
+    e.preventDefault();
+    if (!rejectTarget) return;
+    setActionError('');
+    try {
+      await apiFetch(`/api/admin/payments/${rejectTarget.id}/reject`, {
+        method: 'POST',
+        body: { reason: rejectReason },
+      });
+      setRejectTarget(null);
+      setRejectReason('');
+      await loadAll();
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
+  const handleOpenSlipModal = async (payment) => {
+    if (!isGasMode) {
+      setSlipModal({ paymentRef: payment.paymentRef, src: payment.slipUrl });
+      return;
+    }
+    setSlipModal({ paymentRef: payment.paymentRef, src: null });
+    setSlipLoading(true);
+    try {
+      const res = await apiFetch(`/api/payments/${payment.id}/slip`);
+      setSlipModal({ paymentRef: payment.paymentRef, src: res.dataUri });
+    } catch (err) {
+      setSlipModal(null);
+      setActionError(err.message);
+    } finally {
+      setSlipLoading(false);
+    }
+  };
+
+  const handleRevokeCert = async (certCode) => {
+    const reason = window.prompt(t('ระบุเหตุผลในการเพิกถอนใบประกาศนียบัตร:', 'Enter certificate revocation reason:'));
+    if (!reason || reason.trim().length < 4) return;
+    setActionError('');
+    try {
+      await apiFetch(`/api/admin/certificates/${certCode}/revoke`, {
+        method: 'POST',
+        body: { reason: reason.trim() },
+      });
+      await loadAll();
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <div className="kicker">R&amp;B TRANSOLUTION • ADMIN VERIFICATION CONSOLE</div>
+          <h1>{t('ศูนย์ตรวจสอบการชำระเงินและใบประกาศนียบัตร', 'Payment & Certificate Operations Console')}</h1>
+          <p>
+            {t(
+              'ตรวจสอบสลิปโอนเงินจาก LINE OA อนุมัติปลดล็อกใบประกาศนียบัตร และติดตามบันทึกความปลอดภัยของระบบ',
+              'Review bank transfer slips received via LINE OA, approve certificate unlocks, and inspect security audit events.'
+            )}
+          </p>
+        </div>
+
+        <button type="button" className="btn btn-secondary" onClick={loadAll} disabled={loading}>
+          <RefreshCw size={15} />
+          <span>{t('รีเฟรชข้อมูล', 'Refresh')}</span>
+        </button>
+      </div>
+
+      {actionError && (
+        <div className="alert alert-danger" role="alert">
+          <AlertTriangle size={17} />
+          <span>{actionError}</span>
+        </div>
+      )}
+
+      {metrics && (
+        <div className="grid-4" style={{ marginBottom: '1.25rem' }}>
+          <div className="kpi-card">
+            <strong>{metrics.totalLearners}</strong>
+            <span>{t('ผู้ลงทะเบียนทั้งหมด', 'Registered Learners')}</span>
+          </div>
+          <div className="kpi-card">
+            <strong>{metrics.passedLearners}</strong>
+            <span>{t('สอบผ่านเกณฑ์ ≥ 85%', 'Passed Exam (≥ 85%)')}</span>
+          </div>
+          <div className="kpi-card" style={{ borderTopColor: 'var(--terracotta)' }}>
+            <strong style={{ color: 'var(--terracotta)' }}>{metrics.pendingPayments}</strong>
+            <span>{t('สลิปรอตรวจสอบ', 'Pending Slip Reviews')}</span>
+          </div>
+          <div className="kpi-card">
+            <strong>{metrics.activeCertificates}</strong>
+            <span>{t('ใบประกาศฯ ที่ออกแล้ว', 'Issued Certificates')}</span>
+          </div>
+        </div>
+      )}
+
+      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          className={`btn btn-sm ${tab === 'payments' ? 'btn-primary' : 'btn-secondary'}`}
+          onClick={() => setTab('payments')}
+        >
+          {t('คิวตรวจสลิปโอนเงิน', 'Payment Verification Queue')}
+        </button>
+        <button
+          type="button"
+          className={`btn btn-sm ${tab === 'certs' ? 'btn-primary' : 'btn-secondary'}`}
+          onClick={() => setTab('certs')}
+        >
+          {t('ทะเบียนใบประกาศฯ', 'Issued Certificates')}
+        </button>
+        <button
+          type="button"
+          className={`btn btn-sm ${tab === 'audit' ? 'btn-primary' : 'btn-secondary'}`}
+          onClick={() => setTab('audit')}
+        >
+          {t('บันทึกความปลอดภัย (Audit Log)', 'Security Audit Logs')}
+        </button>
+      </div>
+
+      {tab === 'payments' && (
+        <section className="card">
+          <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
+            <div style={{ position: 'relative', flex: 1, minWidth: 220 }}>
+              <Search size={15} style={{ position: 'absolute', left: 10, top: 12, color: 'var(--soft)' }} />
+              <input
+                type="search"
+                aria-label={t('ค้นหาผู้เรียนหรือรหัสอ้างอิง', 'Search learner or reference')}
+                placeholder={t('ค้นหาด้วยรหัส FH-... ชื่อ หรืออีเมล', 'Search by FH-... ref, name, or email')}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '0.55rem 0.75rem 0.55rem 2rem',
+                  border: '1px solid var(--mist)',
+                  borderRadius: 'var(--radius-sm)',
+                }}
+              />
+            </div>
+
+            <select
+              aria-label={t('กรองตามสถานะ', 'Filter by status')}
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              style={{
+                padding: '0.55rem 0.75rem',
+                border: '1px solid var(--mist)',
+                borderRadius: 'var(--radius-sm)',
+              }}
+            >
+              <option value="">{t('ทุกสถานะ', 'All Statuses')}</option>
+              <option value="PENDING_VERIFICATION">{t('รอตรวจสอบสลิป', 'Pending Verification')}</option>
+              <option value="UNPAID">{t('ยังไม่ชำระ', 'Unpaid')}</option>
+              <option value="VERIFIED">{t('ยืนยันแล้ว', 'Verified')}</option>
+              <option value="REJECTED">{t('ปฏิเสธ', 'Rejected')}</option>
+            </select>
+          </div>
+
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{t('รหัสอ้างอิง', 'Reference')}</th>
+                  <th>{t('ผู้เรียน / ร้าน', 'Learner / Workplace')}</th>
+                  <th>{t('คะแนนสอบ', 'Exam')}</th>
+                  <th>{t('ข้อมูลโอนเงิน', 'Transfer Details')}</th>
+                  <th>{t('สถานะ', 'Status')}</th>
+                  <th>{t('การดำเนินการ', 'Actions')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {payments.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: 'center', color: 'var(--soft)', padding: '2rem' }}>
+                      {t('ไม่พบรายการที่ตรงกับเงื่อนไข', 'No matching payment records found.')}
+                    </td>
+                  </tr>
+                ) : (
+                  payments.map((p) => (
+                    <tr key={p.id}>
+                      <td>
+                        <div className="mono" style={{ fontWeight: 600 }}>{p.paymentRef}</div>
+                        <div style={{ fontSize: '0.78rem', color: 'var(--soft)' }}>{p.amountThb} THB</div>
+                      </td>
+                      <td>
+                        <strong>{p.learner.fullNameTh}</strong>
+                        <div style={{ fontSize: '0.8rem', color: 'var(--soft)' }}>
+                          {p.learner.fullNameEn} • {p.learner.organization}
+                        </div>
+                        <div style={{ fontSize: '0.78rem', color: 'var(--soft)' }}>{p.learner.email}</div>
+                      </td>
+                      <td>
+                        {p.learner.examPassed ? (
+                          <span className="badge badge-success">{p.learner.bestScore}% Pass</span>
+                        ) : (
+                          <span className="badge badge-teal">
+                            {p.learner.bestScore !== null ? `${p.learner.bestScore}%` : t('ยังไม่สอบ', 'No attempt')}
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        <div style={{ fontSize: '0.82rem' }}>
+                          {p.bankName || '-'} {p.transferAmount ? `(${p.transferAmount} THB)` : ''}
+                        </div>
+                        <div className="mono" style={{ fontSize: '0.75rem', color: 'var(--soft)' }}>
+                          {p.bankTransRef || t('ยังไม่ระบุเลขธุรกรรม', 'No trans ref')}
+                        </div>
+                        {p.lineDisplayName && (
+                          <div style={{ fontSize: '0.75rem', color: 'var(--teal)' }}>
+                            LINE: {p.lineDisplayName}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        {p.status === 'VERIFIED' && <span className="badge badge-success">VERIFIED</span>}
+                        {p.status === 'PENDING_VERIFICATION' && <span className="badge badge-warn">PENDING</span>}
+                        {p.status === 'UNPAID' && <span className="badge badge-teal">UNPAID</span>}
+                        {p.status === 'REJECTED' && <span className="badge badge-danger">REJECTED</span>}
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                          {p.hasSlipImage && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => handleOpenSlipModal(p)}
+                            >
+                              <Eye size={14} />
+                              <span>{t('ดูสลิป', 'Slip')}</span>
+                            </button>
+                          )}
+                          {p.status !== 'VERIFIED' && (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                onClick={() => handleApprove(p)}
+                              >
+                                <CheckCircle2 size={14} />
+                                <span>{t('อนุมัติ', 'Verify')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-danger btn-sm"
+                                onClick={() => {
+                                  setRejectTarget(p);
+                                  setRejectReason('');
+                                }}
+                              >
+                                <XCircle size={14} />
+                                <span>{t('ปฏิเสธ', 'Reject')}</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {tab === 'certs' && (
+        <section className="card">
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{t('เลขที่ใบประกาศฯ', 'Cert ID')}</th>
+                  <th>{t('ผู้ได้รับ', 'Recipient')}</th>
+                  <th>{t('คะแนน', 'Score')}</th>
+                  <th>{t('วันที่ออก', 'Issued')}</th>
+                  <th>{t('สถานะ', 'Status')}</th>
+                  <th>{t('จัดการ', 'Action')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {certs.map((c) => (
+                  <tr key={c.cert_code}>
+                    <td className="mono">{c.cert_code}</td>
+                    <td>
+                      <strong>{c.recipient_name_th}</strong>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--soft)' }}>
+                        {c.recipient_name_en} ({c.email})
+                      </div>
+                    </td>
+                    <td className="mono">{c.score_percent}%</td>
+                    <td>{new Date(c.issued_at).toLocaleDateString(lang === 'th' ? 'th-TH' : 'en-GB')}</td>
+                    <td>
+                      <span className={`badge ${c.status === 'ACTIVE' ? 'badge-success' : 'badge-danger'}`}>
+                        {c.status}
+                      </span>
+                    </td>
+                    <td>
+                      {c.status === 'ACTIVE' && (
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={() => handleRevokeCert(c.cert_code)}
+                        >
+                          <ShieldAlert size={14} />
+                          <span>{t('เพิกถอน', 'Revoke')}</span>
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {tab === 'audit' && (
+        <section className="card">
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{t('เวลา', 'Timestamp')}</th>
+                  <th>{t('เหตุการณ์', 'Event')}</th>
+                  <th>IP</th>
+                  <th>{t('รายละเอียด', 'Metadata')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {auditLogs.map((log) => (
+                  <tr key={log.id}>
+                    <td className="mono" style={{ fontSize: '0.78rem', whiteSpace: 'nowrap' }}>
+                      {new Date(log.created_at).toLocaleString()}
+                    </td>
+                    <td className="mono" style={{ fontWeight: 600 }}>{log.event_type}</td>
+                    <td className="mono" style={{ fontSize: '0.78rem' }}>{log.ip_address || '-'}</td>
+                    <td className="mono" style={{ fontSize: '0.75rem', color: 'var(--soft)' }}>
+                      {log.metadata_json || '-'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Authenticated Slip Image Modal */}
+      {slipModal && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Slip Preview">
+          <div className="modal-panel">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+              <h2 style={{ fontSize: '1.1rem', color: 'var(--teal-dark)' }}>
+                {t('หลักฐานสลิปโอนเงิน', 'Transfer Slip')} — <span className="mono">{slipModal.paymentRef}</span>
+              </h2>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSlipModal(null)}>
+                {t('ปิด', 'Close')}
+              </button>
+            </div>
+            {slipLoading || !slipModal.src ? (
+              <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--soft)' }}>
+                {t('กำลังโหลดภาพสลิป...', 'Loading transfer slip image...')}
+              </div>
+            ) : (
+              <img
+                src={slipModal.src}
+                alt={`Bank slip for ${slipModal.paymentRef}`}
+                style={{ width: '100%', maxHeight: '62vh', objectFit: 'contain', border: '1px solid var(--line)' }}
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Reject Reason Modal */}
+      {rejectTarget && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Reject Slip">
+          <div className="modal-panel">
+            <h2 style={{ fontSize: '1.1rem', color: 'var(--danger)', marginBottom: '0.75rem' }}>
+              {t('ปฏิเสธสลิปโอนเงิน', 'Reject Payment Slip')} ({rejectTarget.paymentRef})
+            </h2>
+            <form onSubmit={handleRejectSubmit} className="form-grid">
+              <div className="field">
+                <label htmlFor="reject-reason-input">{t('ระบุเหตุผล (จะแสดงให้ผู้เรียนและแจ้งทาง LINE)', 'Reason (shown to learner)')}</label>
+                <textarea
+                  id="reject-reason-input"
+                  rows={3}
+                  required
+                  minLength={4}
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  placeholder={t('เช่น ยอดโอนไม่ครบ 500 บาท หรือภาพสลิปไม่ชัดเจน', 'e.g., Transfer amount is below 500 THB or slip image is unreadable')}
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setRejectTarget(null)}>
+                  {t('ยกเลิก', 'Cancel')}
+                </button>
+                <button type="submit" className="btn btn-danger">
+                  {t('ยืนยันการปฏิเสธ', 'Confirm Rejection')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

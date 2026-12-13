@@ -1,0 +1,37 @@
+{
+  "name": "rnb-food-handler-platform",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "R&B Transolution Online Food Handler Training & Verified Certificate Platform",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env server/index.js",
+    "dev:client": "vite",
+    "build": "vite build",
+    "start": "NODE_ENV=production node server/index.js",
+    "seed:admin": "node --env-file-if-exists=.env scripts/seed-admin.js",
+    "audio:generate": "node --env-file-if-exists=.env scripts/generate-voiceovers.js",
+    "preview:cert": "node --env-file-if-exists=.env scripts/render-sample-cert.js",
+    "gas:data": "node scripts/build-gas-bundle.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "helmet": "^8.1.0",
+    "lucide-react": "^0.511.0",
+    "multer": "^2.0.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.4.1",
+    "vite": "^6.3.5"
+  }
+}
