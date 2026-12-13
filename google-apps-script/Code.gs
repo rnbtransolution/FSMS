@@ -1185,10 +1185,17 @@ function buildRegistrationEmail_(userInfo, paymentRef, cfg) {
     '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#F6FAFA;padding:24px 12px;">' +
     '<tr><td align="center">' +
     '<table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#FFFFFF;border:1px solid #D6E4E7;border-radius:6px;overflow:hidden;">' +
-    '<tr><td style="background:#01687B;padding:22px 26px;border-bottom:4px solid #C85A32;">' +
+    '<tr><td style="background:#01687B;padding:20px 26px;border-bottom:4px solid #C85A32;">' +
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>' +
+    '<td valign="middle" style="padding-right:16px;">' +
     '<div style="font-size:11px;font-weight:700;letter-spacing:0.14em;color:#A6CBD2;margin-bottom:4px;">R&amp;B TRANSOLUTION</div>' +
     '<div style="font-size:20px;font-weight:700;color:#FFFFFF;line-height:1.3;">หลักสูตรผู้สัมผัสอาหารออนไลน์</div>' +
     '<div style="font-size:13px;color:#EDF5F7;margin-top:2px;">Online Food Handler Training &amp; Certification Platform</div>' +
+    '</td>' +
+    '<td width="72" align="right" valign="middle">' +
+    '<img src="cid:rnbLogo" width="64" height="64" alt="R&amp;B Transolution" style="display:block;width:64px;height:64px;border:0;outline:none;text-decoration:none;" />' +
+    '</td>' +
+    '</tr></table>' +
     '</td></tr>' +
     '<tr><td style="padding:24px 26px;">' +
     '<p style="margin:0 0 12px;font-size:15px;line-height:1.6;">เรียน คุณ <strong>' + nameTh + '</strong> (' + nameEn + '),</p>' +
@@ -1234,14 +1241,24 @@ function sendRegistrationEmail_(userInfo, paymentRef) {
       .trim()
       .toLowerCase();
     var mail = buildRegistrationEmail_(userInfo, paymentRef, cfg);
-    MailApp.sendEmail({
+    var mailOptions = {
       to: userInfo.email,
       replyTo: adminEmail,
       name: 'R&B Transolution — Food Handler Program',
       subject: mail.subject,
       body: mail.textBody,
       htmlBody: mail.htmlBody,
-    });
+    };
+    if (typeof RB_CREST_EMAIL_LOGO_BASE64 === 'string' && RB_CREST_EMAIL_LOGO_BASE64.length > 0) {
+      mailOptions.inlineImages = {
+        rnbLogo: Utilities.newBlob(
+          Utilities.base64Decode(RB_CREST_EMAIL_LOGO_BASE64),
+          'image/png',
+          'rb-crest-emblem-white.png'
+        ),
+      };
+    }
+    MailApp.sendEmail(mailOptions);
     writeAuditLog_('REGISTRATION_EMAIL_SENT', userInfo.id || '', 'user', userInfo.id || '', {
       email: userInfo.email,
       paymentRef: paymentRef,
