@@ -16,8 +16,10 @@ import {
   PAYMENT_REF_RE,
   buildRnbStatusFlex,
   downloadLineImageContent,
+  evaluateSlipOcr,
   extractPaymentRefFromText,
   fetchLineDisplayName,
+  matchesPromptPayAccount,
   parseSlipWithGemini,
   sendLineNotification,
 } from '../services/lineService.js';
@@ -236,10 +238,13 @@ async function handleLineEvent(event, req) {
     const displayName = lineUserId ? await fetchLineDisplayName(lineUserId) : null;
     const nowIso = new Date().toISOString();
 
+    const ppCheck = matchesPromptPayAccount(ocr?.receiverAccount, config.bank.promptPayId);
     const receiverMatches =
-      Boolean(ocr?.receiverName) &&
-      ocr.receiverName.toLowerCase().includes(config.bank.accountName.toLowerCase().slice(0, 6));
+      ppCheck.matched ||
+      (Boolean(ocr?.receiverName) &&
+        ocr.receiverName.toLowerCase().includes(config.bank.accountName.toLowerCase().slice(0, 6)));
     const amountMatches = typeof ocr?.amount === 'number' && ocr.amount >= payment.amount_thb;
+    const evaluatedOcr = ocr ? evaluateSlipOcr(ocr, config.bank.promptPayId, payment.amount_thb) : null;
     const canAutoApprove =
       config.autoApproveVerifiedSlips &&
       Boolean(ocr?.isSlip) &&
@@ -278,7 +283,7 @@ async function handleLineEvent(event, req) {
       ocr?.amount ?? null,
       ocr?.dateTime || null,
       ocr?.senderName || null,
-      ocr ? JSON.stringify(ocr) : null,
+      evaluatedOcr ? JSON.stringify(evaluatedOcr) : null,
       lineUserId,
       displayName,
       nowIso,

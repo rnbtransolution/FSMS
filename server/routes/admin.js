@@ -1,11 +1,27 @@
+import fs from 'node:fs';
 import express from 'express';
 import { z } from 'zod';
+import { config } from '../config.js';
 import { getDb } from '../db/database.js';
 import { requireAdmin, requireCsrf } from '../middleware/security.js';
-import { sha256Hex, writeAuditLog } from '../services/security.js';
-import { buildRnbStatusFlex, sendLineNotification } from '../services/lineService.js';
+import { resolveSafeUploadPath, sha256Hex, writeAuditLog } from '../services/security.js';
+import {
+  buildRnbStatusFlex,
+  evaluateSlipOcr,
+  parseSlipWithGemini,
+  sendLineNotification,
+} from '../services/lineService.js';
 
 const router = express.Router();
+
+function safeParseJson(str) {
+  if (!str) return null;
+  try {
+    return JSON.parse(str);
+  } catch {
+    return null;
+  }
+}
 
 router.use(requireAdmin);
 
@@ -67,7 +83,7 @@ router.get('/payments', (req, res) => {
     .prepare(
       `SELECT p.id, p.user_id, p.payment_ref, p.amount_thb, p.status, p.slip_file_name,
               p.bank_name, p.bank_trans_ref, p.transfer_amount, p.transfer_datetime,
-              p.sender_name, p.note_from_learner, p.line_user_id, p.line_display_name,
+              p.sender_name, p.note_from_learner, p.ocr_json, p.line_user_id, p.line_display_name,
               p.submitted_at, p.verified_at, p.rejection_reason, p.updated_at,
               u.full_name_th, u.full_name_en, u.email, u.organization, u.phone,
               (SELECT MAX(score_percent) FROM exam_attempts ea WHERE ea.user_id = u.id AND ea.status = 'SUBMITTED') AS best_score,
@@ -98,6 +114,7 @@ router.get('/payments', (req, res) => {
       transferDatetime: r.transfer_datetime,
       senderName: r.sender_name,
       noteFromLearner: r.note_from_learner,
+      ocr: safeParseJson(r.ocr_json),
       lineDisplayName: r.line_display_name,
       hasLineLinked: Boolean(r.line_user_id),
       submittedAt: r.submitted_at,
@@ -329,6 +346,66 @@ router.post('/payments/:paymentId/reject', requireCsrf, async (req, res) => {
   }
 
   return res.json({ ok: true, paymentId: payment.id, status: 'REJECTED' });
+});
+
+router.post('/payments/:paymentId/rescan-slip', requireCsrf, async (req, res) => {
+  const db = getDb();
+  const payment = db
+    .prepare('SELECT id, payment_ref, amount_thb, slip_file_name, slip_mime FROM payments WHERE id = ?')
+    .get(req.params.paymentId);
+
+  if (!payment || !payment.slip_file_name) {
+    return res.status(404).json({
+      error: { code: 'SLIP_NOT_FOUND', message: 'Slip image not found for this payment.' },
+    });
+  }
+
+  if (!config.geminiApiKey) {
+    return res.json({
+      ok: true,
+      configured: false,
+      ocr: null,
+      message: 'GEMINI_API_KEY is not configured on the server.',
+    });
+  }
+
+  const safePath = resolveSafeUploadPath(payment.slip_file_name);
+  if (!safePath) {
+    return res.status(404).json({
+      error: { code: 'SLIP_NOT_FOUND', message: 'Slip image file is unavailable.' },
+    });
+  }
+
+  const buffer = fs.readFileSync(safePath);
+  const rawOcr = await parseSlipWithGemini(buffer, payment.slip_mime || 'image/jpeg');
+  if (!rawOcr) {
+    return res.status(502).json({
+      error: { code: 'OCR_FAILED', message: 'Unable to read slip with Gemini Vision OCR.' },
+    });
+  }
+
+  const evaluated = evaluateSlipOcr(rawOcr, config.bank.promptPayId, payment.amount_thb);
+  const nowIso = new Date().toISOString();
+  db.prepare('UPDATE payments SET ocr_json = ?, updated_at = ? WHERE id = ?').run(
+    JSON.stringify(evaluated),
+    nowIso,
+    payment.id
+  );
+
+  writeAuditLog({
+    eventType: 'ADMIN_SLIP_OCR_RESCANNED',
+    actorUserId: req.user.id,
+    targetType: 'payment',
+    targetId: payment.id,
+    req,
+    metadata: {
+      paymentRef: payment.payment_ref,
+      promptPayMatched: evaluated.promptPayMatched,
+      amountMatched: evaluated.amountMatched,
+    },
+  });
+
+  return res.json({ ok: true, configured: true, ocr: evaluated });
 });
 
 router.get('/certificates', (req, res) => {

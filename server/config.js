@@ -82,7 +82,7 @@ export const config = Object.freeze({
     bankName: process.env.BANK_NAME || 'ธนาคารไทยพาณิชย์ (SCB)',
     accountName: process.env.BANK_ACCOUNT_NAME || 'R&B Transolution',
     accountNumber: process.env.BANK_ACCOUNT_NUMBER || 'กรุณาตั้งค่าเลขที่บัญชีใน .env (BANK_ACCOUNT_NUMBER)',
-    promptPayId: process.env.PROMPTPAY_ID || '',
+    promptPayId: (process.env.PROMPTPAY_ID || '0614107730').trim(),
   }),
 
   line: Object.freeze({

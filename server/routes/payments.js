@@ -14,8 +14,22 @@ import {
   sha256Hex,
   writeAuditLog,
 } from '../services/security.js';
+import {
+  evaluateSlipOcr,
+  formatPromptPayDisplay,
+  parseSlipWithGemini,
+} from '../services/lineService.js';
 
 const router = express.Router();
+
+function safeParseJson(str) {
+  if (!str) return null;
+  try {
+    return JSON.parse(str);
+  } catch {
+    return null;
+  }
+}
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -72,6 +86,7 @@ router.get('/me', requireAuth, (req, res) => {
       transferDatetime: payment.transfer_datetime,
       senderName: payment.sender_name,
       hasSlipImage: Boolean(payment.slip_file_name),
+      ocr: safeParseJson(payment.ocr_json),
       submittedAt: payment.submitted_at,
       verifiedAt: payment.verified_at,
       rejectionReason: payment.rejection_reason,
@@ -81,6 +96,7 @@ router.get('/me', requireAuth, (req, res) => {
       accountName: config.bank.accountName,
       accountNumber: config.bank.accountNumber,
       promptPayId: config.bank.promptPayId || null,
+      promptPayDisplay: config.bank.promptPayId ? formatPromptPayDisplay(config.bank.promptPayId) : null,
       amountThb: payment.amount_thb,
       paymentRef: payment.payment_ref,
       lineOaId: config.line.oaId,
@@ -89,6 +105,66 @@ router.get('/me', requireAuth, (req, res) => {
     },
   });
 });
+
+/**
+ * Authenticated slip reader (Gemini Vision OCR) that extracts transfer details and checks
+ * whether the slip receiver matches PromptPay 0614107730. NEVER modifies payment status.
+ */
+router.post(
+  '/read-slip',
+  requireAuth,
+  requireCsrf,
+  slipSubmitLimiter,
+  upload.single('slipImage'),
+  async (req, res) => {
+    if (!req.file) {
+      return res.status(422).json({
+        error: { code: 'SLIP_FILE_REQUIRED', message: 'Please select a slip image to scan.' },
+      });
+    }
+
+    const detected = detectSafeImageType(req.file.buffer);
+    if (!detected) {
+      return res.status(422).json({
+        error: { code: 'INVALID_IMAGE_FILE', message: 'Slip file must be a valid JPEG, PNG, or WEBP image.' },
+      });
+    }
+
+    const db = getDb();
+    const payment = getOrCreatePayment(db, req.user.id);
+
+    if (!config.geminiApiKey) {
+      return res.json({
+        ok: true,
+        configured: false,
+        ocr: null,
+        message: 'Gemini OCR API key is not configured on the server. Please enter transfer details manually.',
+      });
+    }
+
+    const rawOcr = await parseSlipWithGemini(req.file.buffer, detected.mime);
+    const ocr = rawOcr ? evaluateSlipOcr(rawOcr, config.bank.promptPayId, payment.amount_thb) : null;
+
+    writeAuditLog({
+      eventType: 'PAYMENT_SLIP_OCR_SCANNED',
+      actorUserId: req.user.id,
+      targetType: 'payment',
+      targetId: payment.id,
+      req,
+      metadata: {
+        promptPayMatched: Boolean(ocr?.promptPayMatched),
+        amountMatched: Boolean(ocr?.amountMatched),
+        isSlip: Boolean(ocr?.isSlip),
+      },
+    });
+
+    return res.json({
+      ok: true,
+      configured: true,
+      ocr,
+    });
+  }
+);
 
 /**
  * Learner records transfer details & optional backup slip copy while sending slip to LINE OA.
@@ -100,7 +176,7 @@ router.post(
   requireCsrf,
   slipSubmitLimiter,
   upload.single('slipImage'),
-  (req, res) => {
+  async (req, res) => {
     const parsed = notifySchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(422).json({
@@ -149,6 +225,7 @@ router.post(
     let slipFileName = payment.slip_file_name;
     let slipMime = payment.slip_mime;
     let slipHash = payment.slip_sha256;
+    let ocrJsonStr = payment.ocr_json || null;
 
     if (req.file) {
       const detected = detectSafeImageType(req.file.buffer);
@@ -201,6 +278,15 @@ router.post(
       slipFileName = uuidName;
       slipMime = detected.mime;
       slipHash = fileHash;
+
+      if (config.geminiApiKey) {
+        const rawOcr = await parseSlipWithGemini(req.file.buffer, detected.mime);
+        if (rawOcr) {
+          ocrJsonStr = JSON.stringify(
+            evaluateSlipOcr(rawOcr, config.bank.promptPayId, payment.amount_thb)
+          );
+        }
+      }
     }
 
     const nowIso = new Date().toISOString();
@@ -216,6 +302,7 @@ router.post(
            slip_file_name = ?,
            slip_mime = ?,
            slip_sha256 = ?,
+           ocr_json = ?,
            submitted_at = ?,
            rejection_reason = NULL,
            updated_at = ?
@@ -230,6 +317,7 @@ router.post(
       slipFileName,
       slipMime,
       slipHash,
+      ocrJsonStr,
       nowIso,
       nowIso,
       payment.id

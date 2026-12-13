@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Eye,
   RefreshCw,
+  ScanLine,
   Search,
   ShieldAlert,
   XCircle,
@@ -24,6 +25,8 @@ export default function AdminPage() {
   const [actionError, setActionError] = useState('');
   const [slipModal, setSlipModal] = useState(null);
   const [slipLoading, setSlipLoading] = useState(false);
+  const [rescanBusy, setRescanBusy] = useState(false);
+  const [rescanNote, setRescanNote] = useState('');
   const [rejectTarget, setRejectTarget] = useState(null);
   const [rejectReason, setRejectReason] = useState('');
 
@@ -92,20 +95,64 @@ export default function AdminPage() {
   };
 
   const handleOpenSlipModal = async (payment) => {
+    setRescanNote('');
     if (!isGasMode) {
-      setSlipModal({ paymentRef: payment.paymentRef, src: payment.slipUrl });
+      setSlipModal({
+        paymentId: payment.id,
+        paymentRef: payment.paymentRef,
+        src: payment.slipUrl,
+        ocr: payment.ocr || null,
+      });
       return;
     }
-    setSlipModal({ paymentRef: payment.paymentRef, src: null });
+    setSlipModal({
+      paymentId: payment.id,
+      paymentRef: payment.paymentRef,
+      src: null,
+      ocr: payment.ocr || null,
+    });
     setSlipLoading(true);
     try {
       const res = await apiFetch(`/api/payments/${payment.id}/slip`);
-      setSlipModal({ paymentRef: payment.paymentRef, src: res.dataUri });
+      setSlipModal({
+        paymentId: payment.id,
+        paymentRef: payment.paymentRef,
+        src: res.dataUri,
+        ocr: payment.ocr || null,
+      });
     } catch (err) {
       setSlipModal(null);
       setActionError(err.message);
     } finally {
       setSlipLoading(false);
+    }
+  };
+
+  const handleRescanSlip = async () => {
+    if (!slipModal?.paymentId) return;
+    setRescanBusy(true);
+    setRescanNote('');
+    try {
+      const res = await apiFetch(`/api/admin/payments/${slipModal.paymentId}/rescan-slip`, {
+        method: 'POST',
+      });
+      if (res.configured === false) {
+        setRescanNote(
+          t(
+            'ยังไม่ได้ตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์',
+            'GEMINI_API_KEY is not configured on the server yet.'
+          )
+        );
+        return;
+      }
+      if (res.ocr) {
+        setSlipModal((prev) => (prev ? { ...prev, ocr: res.ocr } : prev));
+        await loadAll();
+      }
+    } catch (err) {
+      setRescanNote(err.message);
+    } finally {
+      setRescanBusy(false);
     }
   };
 
@@ -283,6 +330,20 @@ export default function AdminPage() {
                         <div className="mono" style={{ fontSize: '0.75rem', color: 'var(--soft)' }}>
                           {p.bankTransRef || t('ยังไม่ระบุเลขธุรกรรม', 'No trans ref')}
                         </div>
+                        {p.ocr && (
+                          <div style={{ marginTop: 4, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                            <span className={`badge ${p.ocr.promptPayMatched ? 'badge-success' : 'badge-danger'}`}>
+                              {p.ocr.promptPayMatched
+                                ? `PromptPay ${p.ocr.expectedPromptPayDisplay || '061-410-7730'} Matched`
+                                : t('ปลายทางไม่ตรง PromptPay', 'PromptPay Mismatch')}
+                            </span>
+                            {!p.ocr.amountMatched && (
+                              <span className="badge badge-warn">
+                                {t('ยอดไม่ตรง', 'Amount Mismatch')}
+                              </span>
+                            )}
+                          </div>
+                        )}
                         {p.lineDisplayName && (
                           <div style={{ fontSize: '0.75rem', color: 'var(--teal)' }}>
                             LINE: {p.lineDisplayName}
@@ -427,14 +488,64 @@ export default function AdminPage() {
       {slipModal && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Slip Preview">
           <div className="modal-panel">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', gap: '0.5rem', flexWrap: 'wrap' }}>
               <h2 style={{ fontSize: '1.1rem', color: 'var(--teal-dark)' }}>
                 {t('หลักฐานสลิปโอนเงิน', 'Transfer Slip')} — <span className="mono">{slipModal.paymentRef}</span>
               </h2>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSlipModal(null)}>
-                {t('ปิด', 'Close')}
-              </button>
+              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleRescanSlip}
+                  disabled={rescanBusy}
+                >
+                  <ScanLine size={14} />
+                  <span>{rescanBusy ? t('กำลังสแกน...', 'Scanning...') : t('สแกน OCR ซ้ำ', 'Re-scan Slip (Gemini OCR)')}</span>
+                </button>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSlipModal(null)}>
+                  {t('ปิด', 'Close')}
+                </button>
+              </div>
             </div>
+            {rescanNote && (
+              <div className="alert alert-warn" style={{ marginBottom: '0.75rem' }}>
+                <AlertTriangle size={15} />
+                <span>{rescanNote}</span>
+              </div>
+            )}
+            {slipModal.ocr && (
+              <div
+                style={{
+                  marginBottom: '0.75rem',
+                  padding: '0.75rem',
+                  background: 'var(--ivory)',
+                  border: `1px solid ${slipModal.ocr.verifiedForAdminReview ? '#0D6E4E' : '#C85A32'}`,
+                  borderRadius: 'var(--radius-sm)',
+                  fontSize: '0.82rem',
+                }}
+              >
+                <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', marginBottom: '0.45rem' }}>
+                  <span className={`badge ${slipModal.ocr.promptPayMatched ? 'badge-success' : 'badge-danger'}`}>
+                    {slipModal.ocr.promptPayMatched
+                      ? `PromptPay ${slipModal.ocr.expectedPromptPayDisplay || '061-410-7730'} Matched (${slipModal.ocr.promptPayMatchType})`
+                      : `PromptPay Mismatch (${slipModal.ocr.receiverAccount || 'Not detected'})`}
+                  </span>
+                  <span className={`badge ${slipModal.ocr.amountMatched ? 'badge-success' : 'badge-warn'}`}>
+                    {slipModal.ocr.amountMatched
+                      ? `${slipModal.ocr.extractedAmount} THB OK`
+                      : `Amount: ${slipModal.ocr.extractedAmount ?? '-'} THB`}
+                  </span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.35rem 0.75rem', color: 'var(--text)' }}>
+                  <div><strong>{t('บัญชีปลายทาง:', 'Receiver Acct:')}</strong> <span className="mono">{slipModal.ocr.receiverAccount || '-'}</span></div>
+                  <div><strong>{t('ชื่อผู้รับ:', 'Receiver Name:')}</strong> {slipModal.ocr.receiverName || '-'}</div>
+                  <div><strong>{t('ธนาคาร:', 'Bank:')}</strong> {slipModal.ocr.bankName || '-'}</div>
+                  <div><strong>{t('เลขธุรกรรม:', 'Ref ID:')}</strong> <span className="mono">{slipModal.ocr.transRef || '-'}</span></div>
+                  <div><strong>{t('ผู้โอน:', 'Sender:')}</strong> {slipModal.ocr.senderName || '-'}</div>
+                  <div><strong>{t('วัน-เวลา:', 'Date/Time:')}</strong> <span className="mono">{slipModal.ocr.dateTime || '-'}</span></div>
+                </div>
+              </div>
+            )}
             {slipLoading || !slipModal.src ? (
               <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--soft)' }}>
                 {t('กำลังโหลดภาพสลิป...', 'Loading transfer slip image...')}
