@@ -1100,7 +1100,7 @@ function handleRegister_(reqCtx) {
     paymentRef: payment.payment_ref,
   });
 
-  var welcomeEmailSent = sendRegistrationEmail_(
+  var emailRes = sendRegistrationEmail_(
     {
       id: userId,
       email: email,
@@ -1125,7 +1125,7 @@ function handleRegister_(reqCtx) {
       },
       csrfToken: session.csrfToken,
       sessionToken: session.rawToken,
-      welcomeEmailSent: welcomeEmailSent,
+      welcomeEmailSent: emailRes.sent,
     },
     201
   );
@@ -1246,13 +1246,14 @@ function sendRegistrationEmail_(userInfo, paymentRef) {
       email: userInfo.email,
       paymentRef: paymentRef,
     });
-    return true;
+    return { sent: true, error: null };
   } catch (err) {
+    var errMsg = String((err && err.message) || err || 'Unknown mail error').slice(0, 300);
     writeAuditLog_('REGISTRATION_EMAIL_FAILED', (userInfo && userInfo.id) || '', 'user', (userInfo && userInfo.id) || '', {
       email: (userInfo && userInfo.email) || '',
-      error: String((err && err.message) || err || 'Unknown mail error').slice(0, 300),
+      error: errMsg,
     });
-    return false;
+    return { sent: false, error: errMsg };
   }
 }
 
@@ -1262,12 +1263,13 @@ function sendRegistrationEmail_(userInfo, paymentRef) {
  */
 function testRegistrationEmail() {
   ensureSheets_(getSpreadsheet_());
+  var quota = MailApp.getRemainingDailyQuota();
   var targetEmail = (
     PropertiesService.getScriptProperties().getProperty('ADMIN_EMAIL') || 'services@rnb-transolution.com'
   )
     .trim()
     .toLowerCase();
-  var sent = sendRegistrationEmail_(
+  var res = sendRegistrationEmail_(
     {
       id: 'test-preview',
       email: targetEmail,
@@ -1277,8 +1279,18 @@ function testRegistrationEmail() {
     },
     'FH-2612-TEST01'
   );
-  console.log({ ok: sent, sentTo: targetEmail });
-  return { ok: sent, sentTo: targetEmail };
+  console.log({
+    ok: res.sent,
+    sentTo: targetEmail,
+    remainingDailyQuota: quota,
+    error: res.error,
+  });
+  return {
+    ok: res.sent,
+    sentTo: targetEmail,
+    remainingDailyQuota: quota,
+    error: res.error,
+  };
 }
 
 function handleLogin_(reqCtx) {
